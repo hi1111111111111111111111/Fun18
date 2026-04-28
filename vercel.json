@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "rewrites": [
+    { "source": "/api/register", "destination": "/api/register" },
+    { "source": "/api/login", "destination": "/api/login" },
+    { "source": "/api/friends", "destination": "/api/friends" },
+    { "source": "/api/messages", "destination": "/api/messages" },
+    { "source": "/api/groups", "destination": "/api/groups" },
+    { "source": "/api/files", "destination": "/api/files" },
+    { "source": "/api/account", "destination": "/api/account" },
+    { "source": "/api/admin", "destination": "/api/admin" },
+    { "source": "/api/presence", "destination": "/api/presence" },
+    { "source": "/api/call", "destination": "/api/call" },
+    { "source": "/api/pusher-auth", "destination": "/api/pusher-auth" },
+    { "source": "/api/health", "destination": "/api/health" },
+    { "source": "/admin.html", "destination": "/public/admin.html" },
+    { "source": "/(.*)", "destination": "/public/index.html" }
+  ]
+}
