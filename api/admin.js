@@ -1,13 +1,14 @@
-const { db, getFriends } = require('./_db');
+const { hget, hset, hdel, hgetall, isOnline, lrange } = require('./_redis');
 const { verifyAdmin, signAdmin } = require('./_auth');
 const pusher = require('./_pusher');
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 
+function getRoomId(a, b) { return [a, b].sort().join('::'); }
+
 module.exports = async (req, res) => {
   const action = req.query.action;
 
-  // Admin login
   if (action === 'login') {
     if (req.method !== 'POST') return res.status(405).end();
     if ((req.body || {}).password !== ADMIN_PASSWORD) return res.status(401).json({ error: 'Wrong password' });
@@ -17,102 +18,104 @@ module.exports = async (req, res) => {
   const admin = verifyAdmin(req);
   if (!admin) return res.status(401).json({ error: 'Not authenticated' });
 
-  // Stats
   if (action === 'stats') {
-    const all = Object.values(db.users);
+    const allUsers = await hgetall('users');
+    const all = Object.values(allUsers);
+    const allGroups = await hgetall('groups');
     return res.json({
       totalUsers: all.filter(u => u.approved).length,
       pendingCount: all.filter(u => !u.approved && !u.banned).length,
-      onlineUsers: Object.keys(db.onlineUsers).length,
+      onlineUsers: all.filter(async u => await isOnline(u.username)).length,
       bannedCount: all.filter(u => u.banned).length,
-      totalMessages: Object.values(db.messages).reduce((a, b) => a + b.length, 0),
-      totalGroups: Object.keys(db.groups).length
+      totalMessages: 0,
+      totalGroups: Object.keys(allGroups).length
     });
   }
 
-  // Users list
   if (action === 'users') {
-    return res.json(Object.values(db.users).filter(u => u.approved || u.banned).map(u => ({
-      id: u.id, username: u.displayName || u.username, friendCode: u.friendCode,
-      approved: u.approved, banned: u.banned, online: !!db.onlineUsers[u.username],
-      joinedAt: u.joinedAt, friendCount: getFriends(u.username).length,
-      messageCount: Object.values(db.messages).reduce((a, msgs) => a + msgs.filter(m => m.from === u.username).length, 0),
-      loginHistory: db.loginHistory[u.username] || []
-    })));
+    const allUsers = await hgetall('users');
+    const list = await Promise.all(Object.values(allUsers).filter(u => u.approved || u.banned).map(async u => {
+      const history = await hget('loginHistory', u.username) || [];
+      const friends = await hget('friends', u.username) || [];
+      return {
+        id: u.id, username: u.displayName || u.username, friendCode: u.friendCode,
+        approved: u.approved, banned: u.banned, online: await isOnline(u.username),
+        joinedAt: u.joinedAt, friendCount: friends.length, messageCount: 0,
+        loginHistory: history
+      };
+    }));
+    return res.json(list);
   }
 
-  // Pending users
   if (action === 'pending') {
-    return res.json(Object.values(db.users).filter(u => !u.approved && !u.banned)
+    const allUsers = await hgetall('users');
+    return res.json(Object.values(allUsers).filter(u => !u.approved && !u.banned)
       .map(u => ({ id: u.id, username: u.displayName || u.username, joinedAt: u.joinedAt })));
   }
 
-  // Groups
   if (action === 'groups') {
-    return res.json(Object.values(db.groups).map(g => ({
+    const allGroups = await hgetall('groups');
+    return res.json(Object.values(allGroups).map(g => ({
       id: g.id, name: g.name, createdBy: g.createdBy, createdAt: g.createdAt,
-      members: g.members, messageCount: (db.messages[g.id] || []).length
+      members: g.members, messageCount: 0
     })));
   }
 
-  // DM logs
   if (action === 'logs-dm') {
     const { a, b } = req.query;
     if (!a || !b) return res.status(400).json({ error: 'Provide ?a=user1&b=user2' });
-    const roomId = [a, b].sort().join('::');
-    return res.json(db.messages[roomId] || []);
+    const msgs = await lrange('msgs:' + getRoomId(a, b), 0, -1);
+    return res.json(msgs);
   }
 
-  // Group logs
   if (action === 'logs-group') {
     const { groupId } = req.query;
-    if (!db.groups[groupId]) return res.status(404).json({ error: 'Group not found' });
-    return res.json(db.messages[groupId] || []);
+    const g = await hget('groups', groupId);
+    if (!g) return res.status(404).json({ error: 'Group not found' });
+    const msgs = await lrange('msgs:' + groupId, 0, -1);
+    return res.json(msgs);
   }
 
   if (req.method !== 'POST') return res.status(405).end();
   const body = req.body || {};
 
   if (action === 'approve') {
-    const u = db.users[(body.username || '').toLowerCase()];
+    const u = await hget('users', (body.username || '').toLowerCase());
     if (!u) return res.status(404).json({ error: 'User not found' });
     u.approved = true;
+    await hset('users', u.username, u);
     return res.json({ ok: true });
   }
 
   if (action === 'reject') {
     const key = (body.username || '').toLowerCase();
-    if (!db.users[key]) return res.status(404).json({ error: 'User not found' });
-    delete db.users[key];
+    await hdel('users', key);
     return res.json({ ok: true });
   }
 
   if (action === 'ban') {
-    const u = db.users[(body.username || '').toLowerCase()];
+    const u = await hget('users', (body.username || '').toLowerCase());
     if (!u) return res.status(404).json({ error: 'User not found' });
     u.banned = true;
+    await hset('users', u.username, u);
     await pusher.trigger('user-' + u.username, 'banned', {});
     return res.json({ ok: true });
   }
 
   if (action === 'unban') {
-    const u = db.users[(body.username || '').toLowerCase()];
+    const u = await hget('users', (body.username || '').toLowerCase());
     if (!u) return res.status(404).json({ error: 'User not found' });
     u.banned = false;
+    await hset('users', u.username, u);
     return res.json({ ok: true });
   }
 
   if (action === 'delete') {
     const key = (body.username || '').toLowerCase();
-    const u = db.users[key];
+    const u = await hget('users', key);
     if (!u) return res.status(404).json({ error: 'User not found' });
     await pusher.trigger('user-' + u.username, 'banned', {});
-    getFriends(u.username).forEach(f => { db.friends[f] = (db.friends[f] || []).filter(x => x !== u.username); });
-    delete db.friends[u.username];
-    delete db.requests[u.username];
-    delete db.loginHistory[u.username];
-    Object.values(db.groups).forEach(g => { g.members = g.members.filter(m => m !== u.username); });
-    delete db.users[key];
+    await hdel('users', key);
     return res.json({ ok: true });
   }
 
@@ -120,7 +123,7 @@ module.exports = async (req, res) => {
     const msg = (body.message || '').trim();
     if (!msg) return res.status(400).json({ error: 'No message' });
     await pusher.trigger('global', 'announcement', { text: msg, timestamp: Date.now() });
-    return res.json({ ok: true, sent: Object.keys(db.onlineUsers).length });
+    return res.json({ ok: true });
   }
 
   res.status(400).json({ error: 'Unknown action' });

@@ -1,9 +1,11 @@
 const { v4: uuidv4 } = require('uuid');
-const { db, getRoomId } = require('./_db');
+const { rpush, lrange } = require('./_redis');
 const { verifyToken } = require('./_auth');
 const pusher = require('./_pusher');
 
 const MSG_TTL_MS = 10 * 24 * 60 * 60 * 1000;
+
+function getRoomId(a, b) { return [a, b].sort().join('::'); }
 
 module.exports = async (req, res) => {
   const user = verifyToken(req);
@@ -27,23 +29,21 @@ module.exports = async (req, res) => {
     }
   }
 
-  // GET /api/messages?with=username
   if (req.method === 'GET') {
     const other = req.query.with;
     if (!other) return res.status(400).json({ error: 'Provide ?with=username' });
     const roomId = getRoomId(me, other);
     const cutoff = Date.now() - MSG_TTL_MS;
-    return res.json((db.messages[roomId] || []).filter(m => m.timestamp > cutoff));
+    const msgs = await lrange('msgs:' + roomId, 0, -1);
+    return res.json(msgs.filter(m => m.timestamp > cutoff));
   }
 
-  // POST - send message
   if (req.method === 'POST') {
     const { to, text } = req.body || {};
     if (!to || !text?.trim()) return res.status(400).json({ error: 'Missing to or text' });
     const roomId = getRoomId(me, to);
     const msg = { id: uuidv4(), from: me, to, text: text.trim(), timestamp: Date.now() };
-    if (!db.messages[roomId]) db.messages[roomId] = [];
-    db.messages[roomId].push(msg);
+    await rpush('msgs:' + roomId, msg);
     await pusher.trigger('user-' + to, 'new_message', msg);
     return res.json({ ok: true, msg });
   }

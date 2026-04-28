@@ -6,8 +6,7 @@ module.exports = async (req, res) => {
   const user = verifyToken(req);
   if (!user) return res.status(401).json({ error: 'Not authenticated' });
   const { socket_id, channel_name } = req.body;
-  // Only allow users to subscribe to their own channel
-  if (channel_name !== 'user-' + user.username) {
+  if (channel_name !== 'user-' + user.username && channel_name !== 'global') {
     return res.status(403).json({ error: 'Forbidden' });
   }
   const auth = pusher.authorizeChannel(socket_id, channel_name);
